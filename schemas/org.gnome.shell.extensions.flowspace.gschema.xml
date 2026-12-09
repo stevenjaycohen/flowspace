@@ -19,7 +19,7 @@
     <key name="shell-dialog-focus" type="b">
       <default>true</default>
       <summary>Restore keyboard focus in Shell popups</summary>
-      <description>Focus the first available button when a Shell dialog has no usable keyboard focus. Preserve existing input focus and do not activate buttons.</description>
+      <description>Prefer an available password field, otherwise the first available button, when a Shell dialog has no usable keyboard focus. Respect designated inputs, preserve existing control focus and do not activate buttons.</description>
     </key>
   </schema>
 </schemalist>

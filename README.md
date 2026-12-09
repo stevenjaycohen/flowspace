@@ -28,7 +28,7 @@ The notification stays in GNOME's notification list, so you can return to it whe
 
 ### Keep your hands on the keyboard
 
-If a GNOME Shell popup dialog opens without usable keyboard focus, Flowspace focuses its first enabled, visible button. Existing button and text-entry focus is left alone. The fallback never presses a button for you.
+If a GNOME Shell popup dialog opens without usable keyboard focus, Flowspace prefers an available password field, respects other designated input fields, and otherwise focuses its first enabled, visible button. Existing button and text-entry focus is left alone. The fallback never presses a button for you.
 
 Turn **Restore keyboard focus in Shell popups** on or off in preferences.
 
@@ -62,7 +62,7 @@ Open **Flowspace's preferences** in the Extensions app. All four options are ena
 | **Move maximized and fullscreen windows to workspaces** | Separate a window when you maximize it; regroup it when you restore it. |
 | **Show Overview on empty workspaces** | Show GNOME's Activities Overview when a workspace becomes empty. |
 | **Use system bell for “Window is ready” alerts** | Hear the attention cue instead of seeing a banner, while keeping the notification. |
-| **Restore keyboard focus in Shell popups** | Focus the first available button if a popup has no usable keyboard focus. |
+| **Restore keyboard focus in Shell popups** | Prefer an available password field, otherwise the first available button, if a popup has no usable keyboard focus. |
 
 Flowspace also avoids doubling up: if a corresponding standalone extension is active, it lets that extension handle the same behavior.
 

@@ -43,6 +43,24 @@ export class DialogFocus {
             (actor instanceof Clutter.Text && (actor.editable || actor.selectable));
     }
 
+    _passwordInput(actor) {
+        if (!actor?.mapped || !actor.visible)
+            return null;
+        const text = actor instanceof St.Entry ? actor.clutter_text : actor;
+        if (actor instanceof St.Entry && (!actor.reactive || !text?.editable))
+            return null;
+        const password = text instanceof Clutter.Text && text.editable &&
+            (actor instanceof St.PasswordEntry || (text.password_char && text.password_char !== '\0'));
+        if (password && this._usable(actor))
+            return actor;
+        for (const child of actor.get_children()) {
+            const input = this._passwordInput(child);
+            if (input)
+                return input;
+        }
+        return null;
+    }
+
     _repair() {
         const dialog = Main.modalActorFocusStack.at(-1)?.actor;
         const open = dialog instanceof ModalDialog.ModalDialog &&
@@ -60,6 +78,11 @@ export class DialogFocus {
             if (focus.mapped && focus.visible &&
                 (this._input(focus) || (focus !== dialog && focus !== dialog.dialogLayout && this._usable(focus))))
                 return;
+        }
+        const password = this._passwordInput(dialog.dialogLayout);
+        if (password) {
+            password.grab_key_focus();
+            return;
         }
         const initial = dialog._initialKeyFocus || dialog.dialogLayout.initialKeyFocus;
         // A password or other input dialog must keep its intended input target.

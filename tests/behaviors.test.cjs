@@ -689,8 +689,14 @@ async function dialogFixture() {
         grab_key_focus() { this.focused++; f.stage.key_focus = this; f.stage.emit('notify::key-focus'); }
     }
     class Button extends Actor { constructor(options = {}) { super({can_focus: true, ...options}); } }
-    class Entry extends Actor { constructor(options = {}) { super({can_focus: true, ...options}); } }
     class Text extends Actor {}
+    class Entry extends Actor {
+        constructor(options = {}) {
+            super({can_focus: true, ...options});
+            this.clutter_text = this.add(new Text({editable: true, password_char: 0}));
+        }
+    }
+    class PasswordEntry extends Entry {}
     class Dialog extends Actor {
         constructor() {
             super();
@@ -704,7 +710,7 @@ async function dialogFixture() {
     f.Main.modalActorFocusStack = [];
     const {DialogFocus} = await f.load('dialogFocus.js', {
         'gi://Clutter': {default: {Text}}, 'gi://GLib': {default: f.GLib},
-        'gi://St': {default: {Button, Entry}},
+        'gi://St': {default: {Button, Entry, PasswordEntry}},
         'resource:///org/gnome/shell/ui/main.js': f.Main,
         'resource:///org/gnome/shell/ui/modalDialog.js': {ModalDialog: Dialog, State: {OPENED: 1, OPENING: 2}},
     });
@@ -713,7 +719,7 @@ async function dialogFixture() {
     f.Main.modalActorFocusStack.push({actor: dialog});
     const first = dialog.buttonLayout.add(new Button());
     const second = dialog.buttonLayout.add(new Button());
-    return {...f, Actor, Button, Entry, Text, Dialog, behavior, dialog, first, second};
+    return {...f, Actor, Button, Entry, PasswordEntry, Text, Dialog, behavior, dialog, first, second};
 }
 
 test('Shell dialog fallback focuses the first button without activating it', async () => {
@@ -759,6 +765,120 @@ test('a dialog with a designated input repairs that input rather than choosing a
     f.behavior.enable(); f.flush();
     assert.equal(f.stage.key_focus, input);
     assert.equal(f.first.focused, 0);
+    f.behavior.disable();
+});
+
+test('an undesignated nested password entry takes priority over buttons and a designated ordinary input', async () => {
+    const f = await dialogFixture();
+    const ordinary = f.dialog.dialogLayout.add(new f.Entry());
+    f.dialog._initialKeyFocus = ordinary;
+    const content = f.dialog.dialogLayout.add(new f.Actor());
+    const input = content.add(new f.PasswordEntry());
+    f.stage.key_focus = f.dialog.dialogLayout;
+    f.behavior.enable(); f.flush();
+    assert.equal(f.stage.key_focus, input);
+    assert.equal(ordinary.focused + f.first.focused + f.second.focused, 0);
+    f.flush();
+    assert.equal(input.focused, 1, 'password repair does not loop');
+    f.behavior.disable();
+});
+
+test('masked entry and editable masked text receive password focus', async () => {
+    for (const kind of ['entry', 'text']) {
+        const f = await dialogFixture();
+        const input = f.dialog.dialogLayout.add(kind === 'entry' ? new f.Entry() :
+            new f.Text({editable: true, can_focus: true}));
+        const text = kind === 'entry' ? input.clutter_text : input;
+        text.password_char = '\u25cf';
+        f.behavior.enable(); f.flush();
+        assert.equal(f.stage.key_focus, input);
+        assert.equal(f.first.focused, 0);
+        f.behavior.disable();
+    }
+});
+
+test('unavailable password entries fall back to the first button', async () => {
+    for (const options of [{visible: false}, {mapped: false}, {reactive: false}, {can_focus: false}, {editable: false}]) {
+        const f = await dialogFixture();
+        const input = f.dialog.dialogLayout.add(new f.PasswordEntry(options));
+        if ('editable' in options)
+            input.clutter_text.editable = options.editable;
+        f.behavior.enable(); f.flush();
+        assert.equal(f.stage.key_focus, f.first);
+        assert.equal(input.focused, 0);
+        f.behavior.disable();
+    }
+});
+
+test('disabled masked entries do not expose their focusable text as a fallback target', async () => {
+    const f = await dialogFixture();
+    const input = f.dialog.dialogLayout.add(new f.Entry({reactive: false}));
+    Object.assign(input.clutter_text, {can_focus: true, password_char: '\u25cf'});
+    f.behavior.enable(); f.flush();
+    assert.equal(f.stage.key_focus, f.first);
+    assert.equal(input.clutter_text.focused, 0);
+    f.behavior.disable();
+});
+
+test('password entries in hidden or unmapped containers are skipped', async () => {
+    for (const options of [{visible: false}, {mapped: false}]) {
+        const f = await dialogFixture();
+        const content = f.dialog.dialogLayout.add(new f.Actor(options));
+        const input = content.add(new f.PasswordEntry());
+        f.behavior.enable(); f.flush();
+        assert.equal(f.stage.key_focus, f.first);
+        assert.equal(input.focused, 0);
+        f.behavior.disable();
+    }
+});
+
+test('password search preserves existing button focus and password text focus', async () => {
+    for (const kind of ['button', 'password text']) {
+        const f = await dialogFixture();
+        const input = f.dialog.dialogLayout.add(new f.PasswordEntry());
+        const focus = kind === 'button' ? f.second : input.clutter_text;
+        f.stage.key_focus = focus;
+        f.behavior.enable(); f.flush();
+        assert.equal(f.stage.key_focus, focus);
+        assert.equal(input.focused + f.first.focused + f.second.focused, 0);
+        f.behavior.disable();
+    }
+});
+
+test('lost password focus returns to the first available password field', async () => {
+    const f = await dialogFixture();
+    const input = f.dialog.dialogLayout.add(new f.PasswordEntry());
+    const second = f.dialog.dialogLayout.add(new f.PasswordEntry());
+    f.stage.key_focus = second.clutter_text;
+    f.behavior.enable(); f.flush();
+    f.stage.key_focus = f.dialog;
+    f.stage.emit('notify::key-focus'); f.flush();
+    assert.equal(f.stage.key_focus, input);
+    assert.equal(f.first.focused, 0);
+    f.behavior.disable();
+});
+
+test('ordinary undesignated text fields do not replace the button fallback', async () => {
+    for (const passwordChar of [0, '', '\0']) {
+        const f = await dialogFixture();
+        const input = f.dialog.dialogLayout.add(new f.Entry());
+        input.clutter_text.password_char = passwordChar;
+        f.behavior.enable(); f.flush();
+        assert.equal(f.stage.key_focus, f.first);
+        assert.equal(input.focused, 0);
+        f.behavior.disable();
+    }
+});
+
+test('password search is limited to the topmost dialog', async () => {
+    const f = await dialogFixture();
+    const input = f.dialog.dialogLayout.add(new f.PasswordEntry());
+    const nested = new f.Dialog();
+    const button = nested.buttonLayout.add(new f.Button());
+    f.Main.modalActorFocusStack.push({actor: nested});
+    f.behavior.enable(); f.flush();
+    assert.equal(f.stage.key_focus, button);
+    assert.equal(input.focused, 0);
     f.behavior.disable();
 });
 

@@ -57,9 +57,11 @@ cross-extension desktop hooks as part of routine workflow fixes.
 The `shell-dialog-focus` setting defaults to true and controls the fallback
 independently of workspace and notification behavior. It observes Shell modal
 and focus changes, waits for the dialog's own setup, and repairs missing focus
-in the topmost Shell popup dialog. It chooses the first mapped, visible, enabled
-button. Existing controls and text input retain focus; designated input fields
-are respected. It never activates a button or modifies application dialogs.
+in the topmost Shell popup dialog. It prefers the first mapped, visible, enabled,
+editable password field, then respects designated input fields, and otherwise
+chooses the first available button. Password fields inside hidden or unmapped
+containers are skipped. Existing controls and text input retain focus. It never
+activates a button or modifies application dialogs.
 
 The adapter reads GNOME 51's `Main.modalActorFocusStack`, `ModalDialog` state and
 button layout. No shutdown-specific hook, timer or confirmation is added.

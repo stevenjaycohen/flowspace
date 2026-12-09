@@ -18,7 +18,7 @@ export default class FlowspacePreferences extends ExtensionPreferences {
             ['window-attention-system-bell', 'Use system bell for “Window is ready” alerts',
                 'Keep the notification in the notification list. When sound is disabled, keep the normal banner.'],
             ['shell-dialog-focus', 'Restore keyboard focus in Shell popups',
-                'Focus the first enabled button when a popup has no usable focus. Leave existing focus alone.'],
+                'Focus an available password field, otherwise the first enabled button, when a popup has no usable focus. Leave existing focus alone.'],
         ]) {
             const row = new Adw.SwitchRow({title, subtitle});
             settings.bind(key, row, 'active', Gio.SettingsBindFlags.DEFAULT);
