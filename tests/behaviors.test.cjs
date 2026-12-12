@@ -53,7 +53,8 @@ async function fixture(activeIndex = 1, logConsole = console) {
     const timers = new Map();
     let timerId = 0;
     const held = [];
-    const Meta = {WindowType: {NORMAL: 0, DESKTOP: 1}, TabList: {NORMAL_ALL: 0}, MaximizeFlags: {BOTH: 3},
+    const Meta = {prefs_get_dynamic_workspaces: () => true,
+        WindowType: {NORMAL: 0, DESKTOP: 1}, TabList: {NORMAL_ALL: 0}, MaximizeFlags: {BOTH: 3},
         SizeChange: {MAXIMIZE: 1, UNMAXIMIZE: 2, FULLSCREEN: 3, UNFULLSCREEN: 4}};
     const GLib = {
         PRIORITY_LOW: 0, PRIORITY_DEFAULT: 0, PRIORITY_DEFAULT_IDLE: 200, SOURCE_REMOVE: false,
@@ -123,6 +124,10 @@ async function fixture(activeIndex = 1, logConsole = console) {
     display.get_primary_monitor = () => 0;
     for (const workspace of workspaces) {
         workspace.index = () => workspaces.indexOf(workspace);
+        workspace.activate = () => {
+            manager.active = workspace;
+            manager.emit('active-workspace-changed');
+        };
         workspace.list_windows = () => actors.map(actor => actor.get_meta_window())
             .filter(window => window.is_on_all_workspaces() || window.workspace === workspace);
         Object.defineProperty(workspace, 'n_windows', {get: () => workspace.list_windows().length});
@@ -285,6 +290,50 @@ test('empty workspace overview waits for a stage grab and rechecks the final wor
     assert.equal(f.Main.overview.shown, 1, 'dismissing Overview must not reopen it');
     behavior.disable();
 });
+
+test('closing the last window selects the next workspace in Overview for GNOME cleanup', async () => {
+    const f = await behaviorsFixture(1);
+    const closing = new f.Window('Closing');
+    const survivor = new f.Window('Survivor');
+    survivor.workspace = f.workspaces[2];
+    const behavior = new f.EmptyWorkspaceOverviewBehavior();
+    behavior.enable();
+    const next = f.workspaces[2];
+    const activate = next.activate;
+    next.activate = time => {
+        assert.equal(f.Main.overview.visible, true, 'open Overview before switching workspace');
+        assert.equal(time, 123);
+        activate();
+    };
+    f.actors.splice(f.actors.findIndex(actor => actor.get_meta_window() === closing), 1);
+    f.display.emit('window-left-monitor');
+    f.flush();
+    assert.equal(f.manager.active, next, 'release the empty middle workspace for native cleanup');
+    assert.equal(survivor.workspace, next);
+    assert.deepEqual(f.workspaces.map(workspace => workspace.id), [0, 1, 2], 'leave removal to GNOME');
+    assert.equal(f.manager.reorders, 0);
+    assert.equal(f.Main.overview.shown, 1);
+    f.flush();
+    assert.equal(f.Main.overview.shown, 1, 'workspace activation must not reopen Overview');
+    behavior.disable();
+    assert.equal(f.timers.size, 0);
+});
+
+for (const [dynamic, index] of [[false, 1], [true, 2]]) {
+    test(`empty workspace Overview preserves selection (dynamic: ${dynamic}, index: ${index})`, async () => {
+        const f = await behaviorsFixture(index);
+        f.Meta.prefs_get_dynamic_workspaces = () => dynamic;
+        const workspace = f.manager.active;
+        const behavior = new f.EmptyWorkspaceOverviewBehavior();
+        behavior.enable();
+        f.display.emit('window-left-monitor');
+        f.flush();
+        assert.equal(f.Main.overview.shown, 1);
+        assert.equal(f.manager.active, workspace);
+        assert.equal(f.manager.reorders, 0);
+        behavior.disable();
+    });
+}
 
 test('disabling empty workspace overview cancels a deferred stage-grab listener', async () => {
     const f = await behaviorsFixture(1);

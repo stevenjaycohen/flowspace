@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
@@ -27,6 +28,8 @@ export class EmptyWorkspaceOverviewBehavior {
     }
 
     _queueOverview() {
+        if (Main.overview.visible)
+            return;
         global.stage.disconnectObject(this);
         if (this._pendingId)
             GLib.source_remove(this._pendingId);
@@ -44,6 +47,13 @@ export class EmptyWorkspaceOverviewBehavior {
                     }, this);
                 } else {
                     Main.overview.show();
+                    const manager = global.workspace_manager;
+                    const index = workspace.index();
+                    if (Meta.prefs_get_dynamic_workspaces() && index < manager.get_n_workspaces() - 1) {
+                        // GNOME preserves the active empty workspace. Select its
+                        // successor in Overview so normal cleanup can remove it.
+                        manager.get_workspace_by_index(index + 1).activate(global.get_current_time());
+                    }
                 }
             }
             return GLib.SOURCE_REMOVE;

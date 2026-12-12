@@ -77,7 +77,7 @@ export class MaximizeWorkspaceBehavior {
         if (win.skip_taskbar || !win.showing_on_its_workspace() || win.get_transient_for())
             return;
         // bMap true - new windows to end of workspaces
-        const bMap = false;
+        const bMap = true;
 
         // Idea: don't move the coresponding window to an other workspace (it may be not fully active yet)
         // Reorder the workspaces and move all other window
