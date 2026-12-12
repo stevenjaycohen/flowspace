@@ -15,8 +15,29 @@ behaviors and preserve GNOME's ownership of normal workspace navigation.
 
 GTK/libadwaita imports belong only in preferences. The extension runs no subprocess
 and has no DING or Deskspace runtime dependency. It targets GNOME Shell 51; the
-attention-source adapter and dialog-focus fallback use Shell internals that need
-checking on upgrades.
+attention-source adapter, dialog-focus fallback, and workspace animation guard
+use Shell internals that need checking on upgrades.
+
+## Workspace behavior boundaries
+
+Move only a qualifying maximized/fullscreen window to an empty final workspace;
+never reorder workspaces or relocate unrelated windows. Record its source and
+destination. Restore it only if the source still exists and the window is still
+on the recorded destination. Preserve manual moves and existing focus. Respect
+the primary-monitor setting and create a workspace only in dynamic mode.
+
+Do not replay startup windows or rearrange windows on minimize, unminimize, or
+close. Empty-workspace handling may open Overview after a workspace animation
+releases its grab, but must leave selection and workspace removal to GNOME.
+Opening or closing Overview must not introduce automatic workspace navigation.
+
+GNOME 51 can dispose animation groups while iterating monitors when a workspace
+switch has zero duration. The approved compatibility guard temporarily replaces
+`Main.wm._shouldAnimate` only around Flowspace's synchronous workspace activation,
+only when animations are already disabled, workspaces span all monitors, and
+more than one monitor exists. Restore the exact prior property in `finally`;
+preserve a reentrant extension replacement and stop suppressing animations after
+the call. Never change GNOME settings or intercept ordinary workspace switches.
 
 ## Build
 

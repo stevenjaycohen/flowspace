@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import GLib from 'gi://GLib';
-import Meta from 'gi://Meta';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {ExtensionState} from 'resource:///org/gnome/shell/misc/extensionUtils.js';
@@ -24,12 +23,7 @@ export class EmptyWorkspaceOverviewBehavior {
 
     enable() {
         global.display.connectObject('window-left-monitor', () => this._queueOverview(), this);
-        global.workspace_manager.connectObject('active-workspace-changed', () => {
-            // Selecting a destination inside Overview must not queue another open.
-            if (!Main.overview.visible)
-                this._queueOverview();
-        }, this);
-        Main.overview.connectObject('shown', () => this._queueOverview(), this);
+        global.workspace_manager.connectObject('active-workspace-changed', () => this._queueOverview(), this);
     }
 
     _queueOverview() {
@@ -40,35 +34,16 @@ export class EmptyWorkspaceOverviewBehavior {
         this._pendingId = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
             this._pendingId = 0;
             const workspace = global.workspace_manager.get_active_workspace();
-            if (workspace && workspace.list_windows().length === 0) {
+            if (workspace && workspace.list_windows().length === 0 && !Main.overview.visible) {
                 // A workspace animation owns a stage grab. Opening Overview before
                 // it finishes can let Overview's adjustment select the old workspace.
-                // Overview owns a grab too; it must not block workspace cleanup.
-                if (global.stage.is_grabbed && !Main.overview.visible) {
+                if (global.stage.is_grabbed) {
                     global.stage.connectObject('notify::is-grabbed', () => {
                         if (!global.stage.is_grabbed)
                             this._queueOverview();
                     }, this);
                 } else {
-                    if (!Main.overview.visible)
-                        Main.overview.show();
-                    const manager = global.workspace_manager;
-                    const index = workspace.index();
-                    if (Meta.prefs_get_dynamic_workspaces() && index < manager.get_n_workspaces() - 1) {
-                        // GNOME preserves both the active workspace and an empty
-                        // one after the last occupied workspace. Return to occupied
-                        // work so cleanup does not leave two empty workspaces.
-                        const occupied = [];
-                        for (let i = 0; i < manager.get_n_workspaces(); i++) {
-                            const candidate = manager.get_workspace_by_index(i);
-                            if (candidate.list_windows().some(win => !win.is_on_all_workspaces()))
-                                occupied.push(candidate);
-                        }
-                        const destination = occupied.find(candidate => candidate.index() > index) ||
-                            occupied[occupied.length - 1] || manager.get_workspace_by_index(0);
-                        if (destination !== workspace)
-                            destination.activate(global.get_current_time());
-                    }
+                    Main.overview.show();
                 }
             }
             return GLib.SOURCE_REMOVE;
@@ -76,7 +51,6 @@ export class EmptyWorkspaceOverviewBehavior {
     }
 
     disable() {
-        Main.overview.disconnectObject(this);
         global.stage.disconnectObject(this);
         global.display.disconnectObject(this);
         global.workspace_manager.disconnectObject(this);

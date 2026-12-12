@@ -1,5 +1,76 @@
 # Flowspace validation — 2026-12-03
 
+## Minimal GNOME behavior — 2026-12-11
+
+Placement now moves only the qualifying window to an empty final workspace,
+using GNOME's workspace move/focus APIs when the window has focus. Other windows
+and workspace order are preserved. Restore returns that window to its recorded
+source only if the source still exists and the window has not been manually
+moved elsewhere. A background window never takes focus. Fixed workspaces do not
+grow, and a window already alone on its monitor stays in place.
+
+Removed placement on minimize/unminimize, startup-window replay, and automatic
+workspace navigation from empty-workspace Overview. GNOME owns workspace
+selection and removal, including keeping the active empty workspace. The bell
+and dialog-focus implementations and preference defaults are unchanged.
+
+Verification performed:
+
+- `node --experimental-vm-modules tests/behaviors.test.cjs`: 69/69 model tests passed.
+  Coverage includes workspace identity/order, unrelated windows, original and
+  removed sources, manual moves, fixed/dynamic modes, both monitor modes,
+  background focus, startup, resize deferral/cancellation, minimize/unminimize,
+  closing, and deliberate Overview selection. Existing bell, dialog-focus,
+  preference and lifecycle checks remain covered. Animation guard tests cover
+  its monitor/animation conditions, exact method restoration, activation errors,
+  inherited methods, and preservation of reentrant extension replacements.
+- Native GNOME Shell 51.0 / Mutter 51.0 behavior-module checks passed using the
+  installed `gnome-shell-test-tool` in a disposable headless session, with a
+  private D-Bus session, separate XDG settings/runtime directories, and two
+  virtual monitors (1280x720 and 1024x768). Only helper test windows were created.
+  Four fresh sessions covered animations enabled/disabled and primary-only/
+  all-monitor workspace modes. All four combinations passed
+  maximize placement, focus, source restoration, fullscreen/restore, monitor
+  handling, minimize/unminimize, new maximized windows, close while Overview is
+  open, and dismissal without reopening. Workspace identity/order and unrelated
+  window placement were checked. Closing used `Meta.Window.delete()` while in
+  Overview, rather than a simulated pointer click on its close button.
+- Native testing used temporary automation scripts importing the maintained
+  behavior modules. It did not restart or modify the user's live session.
+  Reexamination found two plugin defects: moving an unmapped window before
+  native focus settled, and discarding restore requests behind a pending map
+  timer. Placement now waits for actor mapping, and restore cancels the pending
+  placement timer. Mapping listeners are removed on close/disable. The revised
+  native test establishes focus before placement instead of masking early
+  relocation with a later activation. All four final native runs exited 0,
+  reported `FLOWSPACE_NATIVE_ALL_PASS`, and had no GJS or Mutter runtime errors.
+  The original GNOME animation method and its property ownership were checked
+  after each run.
+
+Earlier all-monitor runs with animations disabled emitted disposed-object errors
+from GNOME's `workspaceAnimation.js`. A separate run without Flowspace, using
+only GNOME's public workspace move/focus APIs, reproduced those errors. Source
+inspection found the primary monitor's zero-duration completion could destroy
+the remaining monitor groups before iteration finished. Official source checked:
+[workspaceAnimation.js](https://github.com/GNOME/gnome-shell/blob/main/js/ui/workspaceAnimation.js).
+
+The explicitly approved guard temporarily overrides `Main.wm._shouldAnimate`
+only during Flowspace's synchronous activation, with animations already disabled,
+all-monitor workspaces, and multiple monitors. It restores the exact prior
+property in `finally`, including on errors, and preserves reentrant extension
+replacements. This avoids the errors for Flowspace's moves without removing a
+feature, changing settings, patching GNOME files, or intercepting ordinary
+workspace switches. This private method must be rechecked on Shell upgrades.
+
+The isolated Shell emitted missing-background-image, unavailable session
+service/portal, helper-window ping, and service-shutdown warnings. These did not
+prevent the final checks from passing.
+Fixed-workspace edge cases, removed origins and manual moves were model-tested;
+physical-monitor hotplug, application-specific behavior,
+and the complete installed extension in an interactive session remain manual
+checks. Native bell sound and dialog interactions were not retested because
+their implementations are unchanged.
+
 ## Global Shell popup focus fallback — 2026-12-03
 
 Added the independently switchable `shell-dialog-focus` fallback, enabled by

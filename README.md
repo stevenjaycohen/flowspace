@@ -10,15 +10,19 @@ No new desktop to learn. No extra navigation interface. Just four optional chang
 
 ### Make room to focus
 
-Maximize a window or make it fullscreen, and Flowspace can give it a workspace of its own instead of leaving other windows behind it. Restore the window to bring your work back together.
+Maximize a window or make it fullscreen, and Flowspace can move it to the empty workspace at the end. Other windows and workspace order stay in place. Restore the window to return it to its original workspace, if that workspace still exists.
 
 This works with Files (Nautilus) as well as other applications, and respects GNOME's setting for workspaces on the primary monitor or on all monitors.
+
+A window already alone on its monitor stays where it is. Flowspace follows a moved window only if it already has keyboard focus. With fixed workspaces, it uses an empty final workspace without creating another one. Existing session windows, minimizing, unminimizing, and closing retain GNOME's normal behavior.
 
 ### Move naturally to your next task
 
 When you arrive at an empty workspace, or the last window leaves one, Flowspace opens **Activities Overview**. You can choose another window or launch something new instead of stopping at an empty workspace.
 
 Flowspace doesn't choose your next task for you; it brings up GNOME's own way of choosing.
+
+GNOME keeps control of the selected workspace and removal of empty workspaces. Flowspace does not force an empty desktop to collapse or change your selection while Overview is open.
 
 ### Know when a window needs you—without losing your place
 

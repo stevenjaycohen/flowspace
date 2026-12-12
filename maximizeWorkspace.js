@@ -17,6 +17,7 @@
  */
 import Meta from 'gi://Meta';
 import Gio from 'gi://Gio';
+import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 // Adapted from Maximize Window Into New Workspace, installed version 5.
@@ -33,189 +34,122 @@ export class MaximizeWorkspaceBehavior {
     _resetState() {
         this._windowidsMaximized = {};
         this._windowidsSizeChange = {};
-        this._windowidsPendingStartup = {};
         this._windowidsPendingOverview = {};
         this._windowidsPendingStability = {};
-        this._startupComplete = false;
-    }
-
-    // First free workspace on the specified monitor
-    getFirstFreeMonitor(manager, mMonitor) {
-        const n = manager.get_n_workspaces();
-        for (let i = 0; i < n; i++) {
-            const winCount = manager.get_workspace_by_index(i).list_windows().filter(w => !w.is_always_on_all_workspaces() && w.get_monitor() === mMonitor).length;
-            if (winCount < 1)
-                return i;
-        }
-        return -1;
-    }
-
-    // last occupied workspace on the specified monitor
-    getLastOcupiedMonitor(manager, nCurrent, mMonitor) {
-        for (let i = nCurrent - 1; i >= 0; i--) {
-            const winCount = manager.get_workspace_by_index(i).list_windows().filter(w => !w.is_always_on_all_workspaces() && w.get_monitor() === mMonitor).length;
-            if (winCount > 0)
-                return i;
-        }
-        const n = manager.get_n_workspaces();
-        for (let i = nCurrent + 1; i < n; i++) {
-            const winCount = manager.get_workspace_by_index(i).list_windows().filter(w => !w.is_always_on_all_workspaces() && w.get_monitor() === mMonitor).length;
-            if (winCount > 0)
-                return i;
-        }
-        return -1;
+        this._windowidsPendingMap = {};
     }
 
     placeOnWorkspace(win) {
-
-        // Don't reorder workspaces if overview is visible (prevents triggering overview at login)
+        if (Main.layoutManager._startingUp || win.is_on_all_workspaces() ||
+            win.skip_taskbar || !win.showing_on_its_workspace() || win.get_transient_for())
+            return;
+        if (this._windowidsMaximized[win.get_id()])
+            return;
+        // Defer new placement until the user leaves Overview.
         if (Main.overview.visible) {
             this._windowidsPendingOverview[win.get_id()] = win;
             return;
         }
-        // Filter out transient/hidden windows
-        if (win.skip_taskbar || !win.showing_on_its_workspace() || win.get_transient_for())
+
+        const manager = win.get_display().get_workspace_manager();
+        const source = win.get_workspace();
+        const monitor = win.get_monitor();
+        if (source !== manager.get_active_workspace())
             return;
-        // bMap true - new windows to end of workspaces
-        const bMap = true;
+        if (this._mutterSettings.get_boolean('workspaces-only-on-primary') &&
+            monitor !== win.get_display().get_primary_monitor())
+            return;
+        // A window already alone on its monitor needs no separate workspace.
+        if (!source.list_windows().some(other => other !== win &&
+            !other.is_on_all_workspaces() && other.get_monitor() === monitor))
+            return;
 
-        // Idea: don't move the coresponding window to an other workspace (it may be not fully active yet)
-        // Reorder the workspaces and move all other window
-
-        const mMonitor = win.get_monitor();
-        const wList = win.get_workspace().list_windows().filter(w => w !== win && !w.is_always_on_all_workspaces() && w.get_monitor() === mMonitor);
-        if (wList.length >= 1) {
-            const manager = win.get_display().get_workspace_manager();
-            const current = manager.get_active_workspace_index();
-            if (this._mutterSettings.get_boolean('workspaces-only-on-primary')) {
-                const mPrimary = win.get_display().get_primary_monitor();
-                // Only primary monitor is relevant, others don't have multiple workspaces
-                if (mMonitor !== mPrimary)
-                    return;
-                const firstfree = this.getFirstFreeMonitor(manager, mMonitor);
-                // No free monitor: do nothing
-                if (firstfree === -1)
-                    return;
-                if (current < firstfree) {
-                    if (bMap) {
-                        // show new window on next free monitor (last on dynamic workspaces)
-                        manager.reorder_workspace(manager.get_workspace_by_index(firstfree), current);
-                        manager.reorder_workspace(manager.get_workspace_by_index(current + 1), firstfree);
-                        // move the other windows to their old places
-                        wList.forEach(w => {
-                            w.change_workspace_by_index(current, false);
-                        });
-                    } else {
-                        // insert existing window on next monitor (each other workspace is moved one index further)
-                        manager.reorder_workspace(manager.get_workspace_by_index(firstfree), current);
-                        // move the other windows to their old places
-                        wList.forEach(w => {
-                            w.change_workspace_by_index(current, false);
-                        });
-                    }
-                    // remember reordered window
-                    this._windowidsMaximized[win.get_id()] = 'reorder';
-                } else if (current > firstfree) {
-                    // show window on next free monitor (doesn't happen with dynamic workspaces)
-                    manager.reorder_workspace(manager.get_workspace_by_index(current), firstfree);
-                    manager.reorder_workspace(manager.get_workspace_by_index(firstfree + 1), current);
-                    // move the other windows to their old places
-                    wList.forEach(w => {
-                        w.change_workspace_by_index(current, false);
-                    });
-                    // remember reordered window
-                    this._windowidsMaximized[win.get_id()] = 'reorder';
-                }
-            } else {
-                // All monitors have workspaces
-                // search the workspaces for a free monitor on the same index
-                const firstfree = this.getFirstFreeMonitor(manager, mMonitor);
-                // No free monitor: do nothing
-                if (firstfree === -1)
-                    return;
-                // show the window on the workspace with the empty monitor
-                const wListcurrent = win.get_workspace().list_windows().filter(w => w !== win && !w.is_always_on_all_workspaces());
-                const wListfirstfree = manager.get_workspace_by_index(firstfree).list_windows().filter(w => w !== win && !w.is_always_on_all_workspaces());
-                if (current < firstfree) {
-                    manager.reorder_workspace(manager.get_workspace_by_index(firstfree), current);
-                    manager.reorder_workspace(manager.get_workspace_by_index(current + 1), firstfree);
-                    // move the other windows to their old places
-                    wListcurrent.forEach(w => {
-                        w.change_workspace_by_index(current, false);
-                    });
-                    wListfirstfree.forEach(w => {
-                        w.change_workspace_by_index(firstfree, false);
-                    });
-                    // remember reordered window
-                    this._windowidsMaximized[win.get_id()] = 'reorder';
-                } else if (current > firstfree) {
-                    manager.reorder_workspace(manager.get_workspace_by_index(current), firstfree);
-                    manager.reorder_workspace(manager.get_workspace_by_index(firstfree + 1), current);
-                    // move the other windows to their old places
-                    wListcurrent.forEach(w => {
-                        w.change_workspace_by_index(current, false);
-                    });
-                    wListfirstfree.forEach(w => {
-                        w.change_workspace_by_index(firstfree, false);
-                    });
-                    // remember reordered window
-                    this._windowidsMaximized[win.get_id()] = 'reorder';
-                }
+        const actor = win.get_compositor_private();
+        if (!actor)
+            return;
+        if (!actor.mapped) {
+            const id = win.get_id();
+            if (!this._windowidsPendingMap[id]) {
+                this._windowidsPendingMap[id] = actor;
+                actor.connectObject('notify::mapped', () => {
+                    if (!actor.mapped)
+                        return;
+                    actor.disconnectObject(this);
+                    delete this._windowidsPendingMap[id];
+                    this.window_manager_map(actor);
+                }, 'destroy', () => { delete this._windowidsPendingMap[id]; }, this);
             }
+            return;
         }
+
+        let destination = manager.get_workspace_by_index(manager.get_n_workspaces() - 1);
+        if (destination === source || destination.list_windows().some(other => !other.is_on_all_workspaces())) {
+            // Fixed workspaces stay fixed; only dynamic mode may need a new tail.
+            if (!Meta.prefs_get_dynamic_workspaces())
+                return;
+            destination = manager.append_new_workspace(false, global.get_current_time());
+        }
+        const focused = win.has_focus();
+        this._windowidsMaximized[win.get_id()] = {source, destination};
+        win.change_workspace(destination);
+        if (focused)
+            this._activateWorkspaceWithFocus(destination, win);
     }
 
-    // back to last workspace
+    // Return only windows we separated, without recreating removed workspaces.
     backto(win) {
-        if (!this._startupComplete)
+        const placement = this._windowidsMaximized[win.get_id()];
+        delete this._windowidsMaximized[win.get_id()];
+        if (!placement || win.is_on_all_workspaces() || win.get_workspace() !== placement.destination)
             return;
+        if (this._mutterSettings.get_boolean('workspaces-only-on-primary') &&
+            win.get_monitor() !== win.get_display().get_primary_monitor())
+            return;
+        const manager = win.get_display().get_workspace_manager();
+        let sourceExists = false;
+        for (let i = 0; i < manager.get_n_workspaces(); i++) {
+            if (manager.get_workspace_by_index(i) === placement.source) {
+                sourceExists = true;
+                break;
+            }
+        }
+        if (!sourceExists)
+            return;
+        const focused = win.has_focus();
+        win.change_workspace(placement.source);
+        if (focused)
+            this._activateWorkspaceWithFocus(placement.source, win);
+    }
 
-        // Idea: don't move the coresponding window to an other workspace (it may be not fully active yet)
-        // Reorder the workspaces and move all other window
-
-        if (!(win.get_id() in this._windowidsMaximized)) {
-            // no new screen is used in the past: do nothing
+    _activateWorkspaceWithFocus(workspace, win) {
+        const wm = Main.wm;
+        if (St.Settings.get().enable_animations ||
+            this._mutterSettings.get_boolean('workspaces-only-on-primary') ||
+            Main.layoutManager.monitors.length < 2 || typeof wm._shouldAnimate !== 'function') {
+            workspace.activate_with_focus(win, global.get_current_time());
             return;
         }
 
-        // this is not longer maximized
-        delete this._windowidsMaximized[win.get_id()];
-
-
-        const mMonitor = win.get_monitor();
-        const wList = win.get_workspace().list_windows().filter(w => w !== win && !w.is_always_on_all_workspaces() && w.get_monitor() === mMonitor);
-        if (wList.length === 0) {
-            const manager = win.get_display().get_workspace_manager();
-            const current = manager.get_active_workspace_index();
-            if (this._mutterSettings.get_boolean('workspaces-only-on-primary')) {
-                const mPrimary = win.get_display().get_primary_monitor();
-                // Only primary monitor is relevant, others don't have multiple workspaces
-                if (mMonitor !== mPrimary)
-                    return;
-                const lastocupied = this.getLastOcupiedMonitor(manager, current, mMonitor);
-                // No occupied monitor: do nothing
-                if (lastocupied === -1)
-                    return;
-                const wListlastoccupied = manager.get_workspace_by_index(lastocupied).list_windows().filter(w => w !== win && !w.is_always_on_all_workspaces() && w.get_monitor() === mMonitor);
-                // switch workspace position to last with windows and move all windows there
-                manager.reorder_workspace(manager.get_workspace_by_index(current), lastocupied);
-                wListlastoccupied.forEach(w => {
-                    w.change_workspace_by_index(lastocupied, false);
-                });
-            } else {
-                const lastocupied = this.getLastOcupiedMonitor(manager, current, mMonitor);
-                // No occupied monitor: do nothing
-                if (lastocupied === -1)
-                    return;
-                const wListcurrent = win.get_workspace().list_windows().filter(w => w !== win && !w.is_always_on_all_workspaces());
-                if (wListcurrent.length > 0)
-                    return;
-                const wListlastoccupied = manager.get_workspace_by_index(lastocupied).list_windows().filter(w => w !== win && !w.is_always_on_all_workspaces());
-                // switch workspace position to last with windows and move all windows there
-                manager.reorder_workspace(manager.get_workspace_by_index(current), lastocupied);
-                wListlastoccupied.forEach(w => {
-                    w.change_workspace_by_index(lastocupied, false);
-                });
+        // GNOME 51's zero-duration multi-monitor switch can destroy animation
+        // groups during iteration. Skip that path only for our synchronous
+        // activation when the user has already disabled animations.
+        const descriptor = Object.getOwnPropertyDescriptor(wm, '_shouldAnimate');
+        const original = wm._shouldAnimate;
+        let activating = true;
+        const guard = function (...args) {
+            return activating ? false : original.apply(this, args);
+        };
+        wm._shouldAnimate = guard;
+        try {
+            workspace.activate_with_focus(win, global.get_current_time());
+        } finally {
+            activating = false;
+            // Preserve another extension's replacement installed during the call.
+            if (wm._shouldAnimate === guard) {
+                if (descriptor)
+                    Object.defineProperty(wm, '_shouldAnimate', descriptor);
+                else
+                    delete wm._shouldAnimate;
             }
         }
     }
@@ -225,17 +159,15 @@ export class MaximizeWorkspaceBehavior {
         if (win.window_type !== Meta.WindowType.NORMAL)
             return;
         const isMaximized = win.maximized_horizontally && win.maximized_vertically;
-        if (!isMaximized)
+        if (!isMaximized && !win.is_fullscreen())
             return;
         if (win.is_always_on_all_workspaces())
             return;
         // Filter out transient/hidden windows immediately
         if (win.skip_taskbar || win.get_transient_for())
             return;
-        if (!this._startupComplete) {
-            this._windowidsPendingStartup[win.get_id()] = win;
+        if (Main.layoutManager._startingUp)
             return;
-        }
         // Add stability delay to filter out short-lived windows
         if (this._windowidsPendingStability[win.get_id()])
             clearTimeout(this._windowidsPendingStability[win.get_id()]);
@@ -244,7 +176,7 @@ export class MaximizeWorkspaceBehavior {
             // Verify window is still valid, maximized, visible, and not transient
             if (win && !win.is_always_on_all_workspaces()) {
                 const stillMaximized = win.maximized_horizontally && win.maximized_vertically;
-                if (stillMaximized && win.showing_on_its_workspace() && !win.skip_taskbar && !win.get_transient_for())
+                if ((stillMaximized || win.is_fullscreen()) && win.showing_on_its_workspace() && !win.skip_taskbar && !win.get_transient_for())
                     this.placeOnWorkspace(win);
             }
         }, 500);
@@ -256,7 +188,8 @@ export class MaximizeWorkspaceBehavior {
         if (this._windowidsPendingStability[id])
             clearTimeout(this._windowidsPendingStability[id]);
         delete this._windowidsPendingStability[id];
-        delete this._windowidsPendingStartup[id];
+        this._windowidsPendingMap[id]?.disconnectObject(this);
+        delete this._windowidsPendingMap[id];
         delete this._windowidsPendingOverview[id];
         delete this._windowidsSizeChange[id];
         if (win.window_type !== Meta.WindowType.NORMAL)
@@ -270,7 +203,7 @@ export class MaximizeWorkspaceBehavior {
         const win = act.meta_window;
         if (win.window_type !== Meta.WindowType.NORMAL)
             return;
-        if (!this._startupComplete)
+        if (Main.layoutManager._startingUp)
             return;
         if (win.is_always_on_all_workspaces())
             return;
@@ -292,69 +225,32 @@ export class MaximizeWorkspaceBehavior {
         }
     }
 
-    window_manager_minimize(act) {
-        const win = act.meta_window;
-        if (win.window_type !== Meta.WindowType.NORMAL)
-            return;
-        if (win.is_always_on_all_workspaces())
-            return;
-        this.backto(win);
-    }
-
-    window_manager_unminimize(act) {
-        const win = act.meta_window;
-        if (win.window_type !== Meta.WindowType.NORMAL)
-            return;
-        if (!this._startupComplete)
-            return;
-        const isMaximized = win.maximized_horizontally && win.maximized_vertically;
-        if (!isMaximized)
-            return;
-        if (win.is_always_on_all_workspaces())
-            return;
-        // Filter out transient/hidden windows
-        if (win.skip_taskbar || win.get_transient_for())
-            return;
-        this.placeOnWorkspace(win);
-    }
-
     window_manager_size_changed(act) {
         const win = act.meta_window;
-        const action = this._windowidsSizeChange[win.get_id()];
-        if (action) {
-            if (action === 'place') {
-                // Filter out transient/hidden windows
-                if (!win.skip_taskbar && !win.get_transient_for())
-                    this.placeOnWorkspace(win);
-            } else if (action === 'back') {
-                this.backto(win);
-            }
-
-            delete this._windowidsSizeChange[win.get_id()];
+        const id = win.get_id();
+        const action = this._windowidsSizeChange[id];
+        delete this._windowidsSizeChange[id];
+        if (!action)
+            return;
+        if (this._windowidsPendingStability[id]) {
+            // Keep delayed placement, but never discard a restore request.
+            if (action === 'place')
+                return;
+            clearTimeout(this._windowidsPendingStability[id]);
         }
+        // Let Mutter finish its resize signal before changing workspace or focus.
+        this._windowidsPendingStability[id] = setTimeout(() => {
+            delete this._windowidsPendingStability[id];
+            const separated = win.is_fullscreen() || (win.maximized_horizontally && win.maximized_vertically);
+            if (action === 'place' && separated)
+                this.placeOnWorkspace(win);
+            else if (action === 'back' && !separated)
+                this.backto(win);
+        }, 0);
     }
 
     enable() {
         this._mutterSettings = new Gio.Settings({schema_id: 'org.gnome.mutter'});
-        this._startupComplete = false;
-        // Delay extension activation to prevent workspace reordering during session startup
-        this._startupTimeoutId = setTimeout(() => {
-            this._startupComplete = true;
-            this._startupTimeoutId = null;
-            // Process any windows that arrived during startup
-            for (const winId in this._windowidsPendingStartup) {
-                const win = this._windowidsPendingStartup[winId];
-                if (win && !win.is_always_on_all_workspaces()) {
-                    const isMaximized = win.maximized_horizontally && win.maximized_vertically;
-                    // Filter out transient/hidden windows
-                    if (isMaximized && win.showing_on_its_workspace() && !win.skip_taskbar && !win.get_transient_for())
-                        this.placeOnWorkspace(win);
-                }
-            }
-            // Clear the pending list
-            for (const winId in this._windowidsPendingStartup)
-                delete this._windowidsPendingStartup[winId];
-        }, 10000);
         // Listen for overview hidden to process pending windows
         Main.overview.connectObject('hidden', () => {
             for (const winId in this._windowidsPendingOverview) {
@@ -362,7 +258,7 @@ export class MaximizeWorkspaceBehavior {
                 if (win && !win.is_always_on_all_workspaces()) {
                     const isMaximized = win.maximized_horizontally && win.maximized_vertically;
                     // Filter out transient/hidden windows
-                    if (isMaximized && win.showing_on_its_workspace() && !win.skip_taskbar && !win.get_transient_for())
+                    if ((isMaximized || win.is_fullscreen()) && win.showing_on_its_workspace() && !win.skip_taskbar && !win.get_transient_for())
                         this.placeOnWorkspace(win);
                 }
             }
@@ -372,12 +268,6 @@ export class MaximizeWorkspaceBehavior {
         }, this);
         // Trigger new window with maximize size and if the window is maximized
         global.window_manager.connectObject(
-            'minimize', (_, act) => {
-                this.window_manager_minimize(act);
-            },
-            'unminimize', (_, act) => {
-                this.window_manager_unminimize(act);
-            },
             'size-changed', (_, act) => {
                 this.window_manager_size_changed(act);
             },
@@ -395,11 +285,8 @@ export class MaximizeWorkspaceBehavior {
     }
 
     disable() {
-        if (this._startupTimeoutId) {
-            clearTimeout(this._startupTimeoutId);
-            this._startupTimeoutId = null;
-        }
-
+        for (const actor of Object.values(this._windowidsPendingMap))
+            actor.disconnectObject(this);
         // Clear any pending stability timeouts
         for (const winId in this._windowidsPendingStability) {
             clearTimeout(this._windowidsPendingStability[winId]);

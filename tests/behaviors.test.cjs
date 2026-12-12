@@ -122,7 +122,7 @@ async function fixture(activeIndex = 1, logConsole = console) {
     display.get_workspace_manager = () => manager;
     display.get_tab_list = () => actors.map(actor => actor.get_meta_window());
     display.get_primary_monitor = () => 0;
-    for (const workspace of workspaces) {
+    function initializeWorkspace(workspace) {
         workspace.index = () => workspaces.indexOf(workspace);
         workspace.activate = () => {
             manager.active = workspace;
@@ -131,14 +131,21 @@ async function fixture(activeIndex = 1, logConsole = console) {
         workspace.list_windows = () => actors.map(actor => actor.get_meta_window())
             .filter(window => window.is_on_all_workspaces() || window.workspace === workspace);
         Object.defineProperty(workspace, 'n_windows', {get: () => workspace.list_windows().length});
+        return workspace;
     }
+    workspaces.forEach(initializeWorkspace);
+    manager.append_new_workspace = () => {
+        const workspace = initializeWorkspace({id: workspaces.length});
+        workspaces.push(workspace);
+        return workspace;
+    };
     class Window extends Signals {
         constructor(title = 'Application', secondary = false, owned = true) {
             super();
             Object.assign(this, {id: ++nextWindowId, title, secondary, owned, type: 0, workspace: manager.active,
                 requestedSticky: false, skip_taskbar: false, inhibits: 0, lowered: 0,
                 minimized: false, fullscreen: false, above: false, maximized: 0});
-            actors.push({get_meta_window: () => this});
+            actors.push(Object.assign(new Signals(), {meta_window: this, mapped: true, get_meta_window: () => this}));
         }
         get_title() { return this.title; }
         get_id() { return this.id; }
@@ -207,13 +214,31 @@ async function fixture(activeIndex = 1, logConsole = console) {
 
 async function behaviorsFixture(activeIndex = 0, primaryOnly = true) {
     const f = await fixture(activeIndex);
+    const animationSettings = {enable_animations: true};
+    f.Main.layoutManager.monitors = [{index: 0}, {index: 1}];
+    f.Main.wm._shouldAnimate = () => true;
+    f.Window.prototype.is_on_all_workspaces = function () {
+        return this.type === 1 || this.requestedSticky || (primaryOnly && this.secondary);
+    };
     f.Main.activateWindow = (window, _time, workspaceIndex) => {
         f.manager.active = workspaceIndex === undefined ? window.workspace : f.workspaces[workspaceIndex];
+        for (const actor of f.actors)
+            actor.get_meta_window().focused = false;
         window.focused = true;
+        f.display.focus_window = window;
+    };
+    for (const workspace of f.workspaces)
+        workspace.activate_with_focus = window => f.Main.activateWindow(window);
+    const appendWorkspace = f.manager.append_new_workspace;
+    f.manager.append_new_workspace = () => {
+        const workspace = appendWorkspace();
+        workspace.activate_with_focus = window => f.Main.activateWindow(window);
+        return workspace;
     };
     const {MaximizeWorkspaceBehavior} = await f.load('maximizeWorkspace.js', {
         'gi://Meta': {default: f.Meta},
         'gi://Gio': {default: {Settings: class { get_boolean() { return primaryOnly; } }}},
+        'gi://St': {default: {Settings: {get: () => animationSettings}}},
         'resource:///org/gnome/shell/ui/main.js': f.Main,
     });
     const behaviors = await f.load('workspaceBehaviors.js', {
@@ -233,7 +258,7 @@ async function behaviorsFixture(activeIndex = 0, primaryOnly = true) {
         get_double(key) { return this.values[key]; },
         set_double(key, value) { this.values[key] = value; this.emit(`changed::${key}`, key); },
     });
-    return {...f, ...behaviors, MaximizeWorkspaceBehavior, settings};
+    return {...f, ...behaviors, MaximizeWorkspaceBehavior, settings, animationSettings};
 }
 
 test('empty workspace overview is deferred, coalesced, and never shown over occupied workspace', async () => {
@@ -291,40 +316,13 @@ test('empty workspace overview waits for a stage grab and rechecks the final wor
     behavior.disable();
 });
 
-test('closing the last window selects the next workspace in Overview for GNOME cleanup', async () => {
-    const f = await behaviorsFixture(1);
-    const closing = new f.Window('Closing');
-    const survivor = new f.Window('Survivor');
-    survivor.workspace = f.workspaces[2];
-    const behavior = new f.EmptyWorkspaceOverviewBehavior();
-    behavior.enable();
-    const next = f.workspaces[2];
-    const activate = next.activate;
-    next.activate = time => {
-        assert.equal(f.Main.overview.visible, true, 'open Overview before switching workspace');
-        assert.equal(time, 123);
-        activate();
-    };
-    f.actors.splice(f.actors.findIndex(actor => actor.get_meta_window() === closing), 1);
-    f.display.emit('window-left-monitor');
-    f.flush();
-    assert.equal(f.manager.active, next, 'release the empty middle workspace for native cleanup');
-    assert.equal(survivor.workspace, next);
-    assert.deepEqual(f.workspaces.map(workspace => workspace.id), [0, 1, 2], 'leave removal to GNOME');
-    assert.equal(f.manager.reorders, 0);
-    assert.equal(f.Main.overview.shown, 1);
-    f.flush();
-    assert.equal(f.Main.overview.shown, 1, 'workspace activation must not reopen Overview');
-    behavior.disable();
-    assert.equal(f.timers.size, 0);
-});
-
 for (const inOverview of [false, true]) {
-    test(`closing the last occupied workspace returns to occupied work (Overview: ${inOverview})`, async () => {
+    test(`closing the last window preserves native workspace selection (Overview: ${inOverview})`, async () => {
         const f = await behaviorsFixture(1);
         const closing = new f.Window('Closing');
         const survivor = new f.Window('Survivor');
         survivor.workspace = f.workspaces[0];
+        const selected = f.manager.active;
         const behavior = new f.EmptyWorkspaceOverviewBehavior();
         behavior.enable();
         if (inOverview) {
@@ -334,93 +332,32 @@ for (const inOverview of [false, true]) {
         f.actors.splice(f.actors.findIndex(actor => actor.get_meta_window() === closing), 1);
         f.display.emit('window-left-monitor');
         f.flush();
-        assert.equal(f.manager.active, survivor.workspace, 'return left instead of selecting the trailing empty workspace');
-        assert.equal(f.Main.overview.shown, 1);
+        assert.equal(f.manager.active, selected);
+        assert.equal(survivor.workspace, f.workspaces[0]);
+        assert.deepEqual(f.workspaces.map(workspace => workspace.id), [0, 1, 2]);
         assert.equal(f.manager.reorders, 0);
-        f.flush();
-        assert.equal(f.manager.active, survivor.workspace);
-        behavior.disable();
-    });
-}
-
-test('empty workspace cleanup skips empty successors', async () => {
-    const f = await behaviorsFixture(0);
-    const survivor = new f.Window('Survivor');
-    survivor.workspace = f.workspaces[2];
-    const behavior = new f.EmptyWorkspaceOverviewBehavior();
-    behavior.enable();
-    f.Main.overview.show();
-    f.stage.is_grabbed = true;
-    f.display.emit('window-left-monitor');
-    f.flush();
-    assert.equal(f.manager.active, survivor.workspace);
-    assert.equal(f.Main.overview.shown, 1);
-    behavior.disable();
-});
-
-test('closing the only remaining window selects the first workspace for GNOME cleanup', async () => {
-    const f = await behaviorsFixture(1);
-    const behavior = new f.EmptyWorkspaceOverviewBehavior();
-    behavior.enable();
-    f.Main.overview.show();
-    f.display.emit('window-left-monitor');
-    f.flush();
-    assert.equal(f.manager.active, f.workspaces[0]);
-    assert.equal(f.Main.overview.shown, 1);
-    behavior.disable();
-});
-
-for (const timing of ['before window removal', 'before deferred check', 'during stage grab']) {
-    test(`empty workspace cleanup when Overview opens ${timing}`, async () => {
-        const f = await behaviorsFixture(0);
-        const survivor = new f.Window('Survivor');
-        survivor.workspace = f.workspaces[1];
-        const behavior = new f.EmptyWorkspaceOverviewBehavior();
-        behavior.enable();
-        if (timing === 'before window removal') {
-            f.Main.overview.show();
-            f.stage.is_grabbed = true;
-        }
-        f.display.emit('window-left-monitor');
-        if (timing === 'during stage grab') {
-            f.stage.is_grabbed = true;
-            f.flush();
-            assert.equal(f.stage.signals.size, 1);
-        }
-        if (timing !== 'before window removal') {
-            f.Main.overview.show();
-            f.stage.is_grabbed = true;
-            if (timing === 'during stage grab')
-                f.Main.overview.emit('shown');
-        }
-        f.flush();
-        assert.equal(f.manager.active, f.workspaces[1], 'release the empty first workspace');
-        assert.equal(f.Main.overview.shown, 1, 'keep the existing Overview open');
-        assert.equal(f.stage.signals.size, 0, 'do not wait for Overview to release its grab');
-        f.Main.overview.hide();
-        f.flush();
-        assert.equal(f.Main.overview.shown, 1, 'do not reopen Overview after dismissal');
+        assert.equal(f.Main.overview.shown, 1);
         behavior.disable();
         assert.equal(f.Main.overview.signals.size, 0);
         assert.equal(f.timers.size, 0);
     });
 }
 
-for (const [dynamic, index] of [[false, 1], [true, 2]]) {
-    test(`empty workspace Overview preserves selection (dynamic: ${dynamic}, index: ${index})`, async () => {
-        const f = await behaviorsFixture(index);
-        f.Meta.prefs_get_dynamic_workspaces = () => dynamic;
-        const workspace = f.manager.active;
-        const behavior = new f.EmptyWorkspaceOverviewBehavior();
-        behavior.enable();
-        f.display.emit('window-left-monitor');
-        f.flush();
-        assert.equal(f.Main.overview.shown, 1);
-        assert.equal(f.manager.active, workspace);
-        assert.equal(f.manager.reorders, 0);
-        behavior.disable();
-    });
-}
+test('opening Overview on a deliberately selected empty workspace preserves selection', async () => {
+    const f = await behaviorsFixture(0);
+    const behavior = new f.EmptyWorkspaceOverviewBehavior();
+    behavior.enable();
+    f.Main.overview.show();
+    f.Main.overview.emit('shown');
+    f.switchTo(1);
+    f.flush();
+    assert.equal(f.manager.active, f.workspaces[1]);
+    assert.equal(f.Main.overview.shown, 1);
+    f.Main.overview.hide();
+    f.flush();
+    assert.equal(f.Main.overview.shown, 1);
+    behavior.disable();
+});
 
 test('disabling empty workspace overview cancels a deferred stage-grab listener', async () => {
     const f = await behaviorsFixture(1);
@@ -438,23 +375,50 @@ test('disabling empty workspace overview cancels a deferred stage-grab listener'
     assert.equal(f.Main.overview.shown, 0);
 });
 
-test('maximized startup windows wait for startup and Overview dismissal', async () => {
+test('startup windows are left alone and never replayed after startup', async () => {
     const f = await behaviorsFixture();
-    f.add(new f.Window());
-    const application = new f.Window('Files', false, false);
+    const companion = new f.Window('Editor');
+    const application = new f.Window('Startup application');
     application.maximized = 3;
+    f.Main.layoutManager._startingUp = true;
     const behavior = new f.MaximizeWorkspaceBehavior();
-    f.Main.overview.visible = true;
     behavior.enable();
     f.windowManager.emit('map', {meta_window: application});
-    assert.equal(f.manager.reorders, 0);
+    f.windowManager.emit('size-change', {meta_window: application}, f.Meta.SizeChange.MAXIMIZE, {});
+    f.windowManager.emit('size-changed', {meta_window: application});
     f.flush();
-    assert.equal(f.manager.reorders, 0);
-    f.Main.overview.visible = false;
+    f.Main.layoutManager._startingUp = false;
     f.Main.overview.emit('hidden');
-    assert.equal(application.workspace.index(), 1);
+    f.flush();
+    assert.equal(application.workspace, companion.workspace);
+    assert.equal(f.timers.size, 0);
+    assert.equal(f.manager.reorders, 0);
     behavior.disable();
 });
+
+for (const fullscreen of [false, true]) {
+    test(`new qualifying windows wait for Overview dismissal (fullscreen: ${fullscreen})`, async () => {
+        const f = await behaviorsFixture();
+        const companion = new f.Window('Editor');
+        const application = new f.Window('New application');
+        application.maximized = fullscreen ? 0 : 3;
+        application.fullscreen = fullscreen;
+        application.focused = true;
+        const behavior = new f.MaximizeWorkspaceBehavior();
+        behavior.enable();
+        f.Main.overview.visible = true;
+        f.windowManager.emit('map', {meta_window: application});
+        f.flush();
+        assert.equal(application.workspace, companion.workspace);
+        f.Main.overview.visible = false;
+        f.Main.overview.emit('hidden');
+        assert.equal(application.workspace, f.workspaces[2]);
+        assert.equal(f.manager.active, application.workspace);
+        assert.equal(companion.workspace, f.workspaces[0]);
+        assert.equal(f.manager.reorders, 0);
+        behavior.disable();
+    });
+}
 
 test('destroy and toggle off cancel delayed moves and clear remembered windows', async () => {
     const f = await behaviorsFixture();
@@ -692,10 +656,12 @@ for (const primaryOnly of [true, false]) {
         browser.maximized = 3;
         f.windowManager.emit('size-change', {meta_window: browser}, f.Meta.SizeChange.MAXIMIZE, {});
         f.windowManager.emit('size-changed', {meta_window: browser});
+        f.flush();
         assert.notEqual(browser.workspace, companion.workspace);
         browser.maximized = 0;
         f.windowManager.emit('size-change', {meta_window: browser}, f.Meta.SizeChange.UNMAXIMIZE, {});
         f.windowManager.emit('size-changed', {meta_window: browser});
+        f.flush();
         assert.equal(browser.workspace, companion.workspace);
         behavior.disable();
         assert.equal(f.windowManager.signals.size, 0);
@@ -714,11 +680,347 @@ test('fullscreen and restore regroup windows without reserving workspace 1', asy
     application.fullscreen = true;
     f.windowManager.emit('size-change', {meta_window: application}, f.Meta.SizeChange.FULLSCREEN, {});
     f.windowManager.emit('size-changed', {meta_window: application});
+    f.flush();
     assert.notEqual(application.workspace, companion.workspace);
     application.fullscreen = false;
     f.windowManager.emit('size-change', {meta_window: application}, f.Meta.SizeChange.UNFULLSCREEN, {});
     f.windowManager.emit('size-changed', {meta_window: application});
+    f.flush();
     assert.equal(application.workspace, companion.workspace);
+    behavior.disable();
+});
+
+test('separation and restore move only the target window and preserve workspace order', async () => {
+    const f = await behaviorsFixture();
+    const source = f.workspaces[0];
+    const order = [...f.workspaces];
+    const companion = new f.Window('Editor');
+    const unrelated = new f.Window('Other task');
+    unrelated.workspace = f.workspaces[1];
+    const application = new f.Window('Application');
+    application.focused = true;
+    const behavior = new f.MaximizeWorkspaceBehavior();
+    behavior.enable();
+    behavior.placeOnWorkspace(application);
+    assert.equal(application.workspace, order[2]);
+    assert.equal(f.manager.active, application.workspace);
+    assert.equal(f.display.focus_window, application);
+    assert.equal(companion.workspace, source);
+    assert.equal(unrelated.workspace, order[1]);
+    behavior.backto(application);
+    assert.equal(application.workspace, source, 'restore to the origin rather than the nearest occupied workspace');
+    assert.equal(f.manager.active, source);
+    assert.deepEqual(f.workspaces, order);
+    assert.equal(companion.workspace, source);
+    assert.equal(unrelated.workspace, order[1]);
+    assert.equal(f.manager.reorders, 0);
+    behavior.disable();
+});
+
+for (const removedSource of [false, true]) {
+    test(`restore respects manual moves and removed origins (removed origin: ${removedSource})`, async () => {
+        const f = await behaviorsFixture();
+        new f.Window('Editor');
+        const application = new f.Window('Application');
+        const behavior = new f.MaximizeWorkspaceBehavior();
+        behavior.enable();
+        behavior.placeOnWorkspace(application);
+        if (removedSource)
+            f.workspaces.splice(0, 1);
+        else
+            application.change_workspace(f.workspaces[1]);
+        const workspace = application.workspace;
+        behavior.backto(application);
+        assert.equal(application.workspace, workspace);
+        assert.equal(f.manager.reorders, 0);
+        assert.equal(Object.keys(behavior._windowidsMaximized).length, 0);
+        behavior.disable();
+    });
+}
+
+for (const dynamic of [false, true]) {
+    test(`an occupied trailing workspace is left alone (dynamic workspaces: ${dynamic})`, async () => {
+        const f = await behaviorsFixture();
+        f.Meta.prefs_get_dynamic_workspaces = () => dynamic;
+        const companion = new f.Window('Editor');
+        const unrelated = new f.Window('Other task');
+        unrelated.workspace = f.workspaces[2];
+        const application = new f.Window('Application');
+        const order = [...f.workspaces];
+        const behavior = new f.MaximizeWorkspaceBehavior();
+        behavior.enable();
+        behavior.placeOnWorkspace(application);
+        assert.equal(f.workspaces.length, dynamic ? 4 : 3);
+        assert.equal(application.workspace, dynamic ? f.workspaces[3] : companion.workspace);
+        assert.equal(unrelated.workspace, order[2]);
+        assert.deepEqual(f.workspaces.slice(0, 3), order);
+        assert.equal(f.manager.reorders, 0);
+        behavior.disable();
+    });
+}
+
+for (const primaryOnly of [false, true]) {
+    test(`secondary-monitor windows respect workspace mode (primary only: ${primaryOnly})`, async () => {
+        const f = await behaviorsFixture(0, primaryOnly);
+        const companion = new f.Window('Secondary editor', true);
+        const application = new f.Window('Secondary application', true);
+        application.focused = true;
+        const behavior = new f.MaximizeWorkspaceBehavior();
+        behavior.enable();
+        behavior.placeOnWorkspace(application);
+        assert.equal(application.workspace, primaryOnly ? companion.workspace : f.workspaces[2]);
+        assert.equal(companion.workspace, f.workspaces[0]);
+        behavior.backto(application);
+        assert.equal(application.workspace, companion.workspace);
+        assert.equal(f.manager.reorders, 0);
+        behavior.disable();
+    });
+}
+
+test('background placement and restore preserve the focused window and active workspace', async () => {
+    const f = await behaviorsFixture();
+    const companion = new f.Window('Editor');
+    const application = new f.Window('Background application');
+    f.Main.activateWindow(companion);
+    const behavior = new f.MaximizeWorkspaceBehavior();
+    behavior.enable();
+    behavior.placeOnWorkspace(application);
+    assert.equal(application.workspace, f.workspaces[2]);
+    assert.equal(f.manager.active, companion.workspace);
+    assert.equal(f.display.focus_window, companion);
+    behavior.backto(application);
+    assert.equal(application.workspace, companion.workspace);
+    assert.equal(f.display.focus_window, companion);
+    assert.equal(f.manager.active, companion.workspace);
+    behavior.disable();
+});
+
+test('delayed placement does not follow the user to another workspace', async () => {
+    const f = await behaviorsFixture();
+    new f.Window('Editor');
+    const application = new f.Window('New maximized application');
+    application.maximized = 3;
+    const behavior = new f.MaximizeWorkspaceBehavior();
+    behavior.enable();
+    f.windowManager.emit('map', {meta_window: application});
+    f.switchTo(1);
+    f.flush();
+    assert.equal(application.workspace, f.workspaces[0]);
+    assert.equal(f.manager.active, f.workspaces[1]);
+    behavior.disable();
+});
+
+test('minimize, unminimize, and closing leave placement and navigation to GNOME', async () => {
+    const f = await behaviorsFixture();
+    const companion = new f.Window('Editor');
+    const application = new f.Window('Application');
+    const behavior = new f.MaximizeWorkspaceBehavior();
+    behavior.enable();
+    behavior.placeOnWorkspace(application);
+    const destination = application.workspace;
+    application.minimized = true;
+    f.windowManager.emit('minimize', {meta_window: application});
+    application.minimized = false;
+    f.windowManager.emit('unminimize', {meta_window: application});
+    assert.equal(application.workspace, destination);
+    assert.ok(behavior._windowidsMaximized[application.get_id()]);
+    const active = f.manager.active;
+    f.windowManager.emit('destroy', {meta_window: application});
+    assert.equal(companion.workspace, f.workspaces[0]);
+    assert.equal(application.workspace, destination);
+    assert.equal(f.manager.active, active);
+    assert.equal(Object.keys(behavior._windowidsMaximized).length, 0);
+    assert.equal(f.manager.reorders, 0);
+    behavior.disable();
+});
+
+test('enabling placement leaves existing maximized windows and solo windows alone', async () => {
+    const f = await behaviorsFixture();
+    const application = new f.Window('Existing application');
+    application.maximized = 3;
+    const behavior = new f.MaximizeWorkspaceBehavior();
+    behavior.enable();
+    f.flush();
+    assert.equal(application.workspace, f.workspaces[0]);
+    behavior.placeOnWorkspace(application);
+    assert.equal(application.workspace, f.workspaces[0]);
+    assert.equal(f.workspaces.length, 3);
+    behavior.disable();
+});
+
+test('resize placement waits for Mutter to finish and is cancelled when the window closes', async () => {
+    const f = await behaviorsFixture();
+    const companion = new f.Window('Editor');
+    const application = new f.Window('Application');
+    application.maximized = 3;
+    const behavior = new f.MaximizeWorkspaceBehavior();
+    behavior.enable();
+    f.windowManager.emit('size-change', {meta_window: application}, f.Meta.SizeChange.MAXIMIZE, {});
+    f.windowManager.emit('size-changed', {meta_window: application});
+    assert.equal(application.workspace, companion.workspace, 'do not move inside the resize signal');
+    assert.equal(f.timers.size, 1);
+    f.windowManager.emit('destroy', {meta_window: application});
+    f.flush();
+    assert.equal(application.workspace, companion.workspace);
+    assert.equal(f.timers.size, 0);
+    behavior.disable();
+});
+
+test('leaving fullscreen while still maximized preserves the original placement', async () => {
+    const f = await behaviorsFixture();
+    const companion = new f.Window('Editor');
+    const application = new f.Window('Application');
+    application.maximized = 3;
+    const behavior = new f.MaximizeWorkspaceBehavior();
+    behavior.enable();
+    behavior.placeOnWorkspace(application);
+    const destination = application.workspace;
+    application.fullscreen = true;
+    f.windowManager.emit('size-change', {meta_window: application}, f.Meta.SizeChange.FULLSCREEN, {});
+    f.windowManager.emit('size-changed', {meta_window: application});
+    f.flush();
+    application.fullscreen = false;
+    f.windowManager.emit('size-change', {meta_window: application}, f.Meta.SizeChange.UNFULLSCREEN, {});
+    f.windowManager.emit('size-changed', {meta_window: application});
+    f.flush();
+    assert.equal(application.workspace, destination);
+    application.maximized = 0;
+    f.windowManager.emit('size-change', {meta_window: application}, f.Meta.SizeChange.UNMAXIMIZE, {});
+    f.windowManager.emit('size-changed', {meta_window: application});
+    f.flush();
+    assert.equal(application.workspace, companion.workspace);
+    behavior.disable();
+});
+
+test('restore is not lost when Overview placement precedes the new-window delay', async () => {
+    const f = await behaviorsFixture();
+    const companion = new f.Window('Editor');
+    const application = new f.Window('Application');
+    application.maximized = 3;
+    application.focused = true;
+    const behavior = new f.MaximizeWorkspaceBehavior();
+    behavior.enable();
+    f.Main.overview.visible = true;
+    f.windowManager.emit('size-change', {meta_window: application}, f.Meta.SizeChange.MAXIMIZE, {});
+    f.windowManager.emit('size-changed', {meta_window: application});
+    f.flush();
+    f.windowManager.emit('map', {meta_window: application});
+    f.Main.overview.visible = false;
+    f.Main.overview.emit('hidden');
+    assert.notEqual(application.workspace, companion.workspace);
+    application.maximized = 0;
+    f.windowManager.emit('size-change', {meta_window: application}, f.Meta.SizeChange.UNMAXIMIZE, {});
+    f.windowManager.emit('size-changed', {meta_window: application});
+    f.flush();
+    assert.equal(application.workspace, companion.workspace, 'a pending map timer must not swallow restore');
+    behavior.disable();
+});
+
+test('new maximized windows wait for real mapping and preserve focus given before placement', async () => {
+    const f = await behaviorsFixture();
+    const companion = new f.Window('Editor');
+    const application = new f.Window('Application');
+    application.maximized = 3;
+    const actor = application.get_compositor_private();
+    actor.mapped = false;
+    const behavior = new f.MaximizeWorkspaceBehavior();
+    behavior.enable();
+    f.windowManager.emit('map', actor);
+    f.flush();
+    assert.equal(application.workspace, companion.workspace, 'do not move a window whose actor is not mapped');
+    assert.equal(actor.signals.size, 2);
+    f.Main.activateWindow(application);
+    actor.mapped = true;
+    actor.emit('notify::mapped');
+    f.flush();
+    assert.equal(application.workspace, f.workspaces[2]);
+    assert.equal(f.manager.active, application.workspace);
+    assert.equal(f.display.focus_window, application);
+    assert.equal(actor.signals.size, 0);
+    behavior.disable();
+});
+
+for (const close of [false, true]) {
+    test(`waiting for mapping is cancelled on ${close ? 'close' : 'disable'}`, async () => {
+        const f = await behaviorsFixture();
+        const companion = new f.Window('Editor');
+        const application = new f.Window('Application');
+        application.maximized = 3;
+        const actor = application.get_compositor_private();
+        actor.mapped = false;
+        const behavior = new f.MaximizeWorkspaceBehavior();
+        behavior.enable();
+        f.windowManager.emit('map', actor);
+        f.flush();
+        if (close)
+            f.windowManager.emit('destroy', actor);
+        else
+            behavior.disable();
+        actor.mapped = true;
+        actor.emit('notify::mapped');
+        f.flush();
+        assert.equal(application.workspace, companion.workspace);
+        assert.equal(actor.signals.size, 0);
+        assert.equal(f.timers.size, 0);
+        assert.equal(Object.keys(behavior._windowidsPendingMap).length, 0);
+        if (close)
+            behavior.disable();
+    });
+}
+
+for (const [animations, primaryOnly, monitorCount] of [[false, false, 2], [true, false, 2], [false, true, 2], [false, false, 1]]) {
+    test(`workspace animation guard is scoped (animations: ${animations}, primary only: ${primaryOnly}, monitors: ${monitorCount})`, async () => {
+        const f = await behaviorsFixture(0, primaryOnly);
+        f.animationSettings.enable_animations = animations;
+        f.Main.layoutManager.monitors.length = monitorCount;
+        const original = f.Main.wm._shouldAnimate;
+        const descriptor = Object.getOwnPropertyDescriptor(f.Main.wm, '_shouldAnimate');
+        const guarded = !animations && !primaryOnly && monitorCount > 1;
+        const workspace = {activate_with_focus(window, time) {
+            assert.equal(f.Main.wm._shouldAnimate(), !guarded);
+            assert.equal(time, 123);
+        }};
+        const behavior = new f.MaximizeWorkspaceBehavior();
+        behavior.enable();
+        behavior._activateWorkspaceWithFocus(workspace, new f.Window());
+        assert.equal(f.Main.wm._shouldAnimate, original);
+        assert.deepEqual(Object.getOwnPropertyDescriptor(f.Main.wm, '_shouldAnimate'), descriptor);
+        assert.equal(f.animationSettings.enable_animations, animations);
+        behavior.disable();
+    });
+}
+
+test('animation guard restores an inherited method after an activation error', async () => {
+    const f = await behaviorsFixture(0, false);
+    f.animationSettings.enable_animations = false;
+    delete f.Main.wm._shouldAnimate;
+    const prototype = {_shouldAnimate() { return true; }};
+    Object.setPrototypeOf(f.Main.wm, prototype);
+    const behavior = new f.MaximizeWorkspaceBehavior();
+    behavior.enable();
+    const workspace = {activate_with_focus() { throw new Error('Test activation failure'); }};
+    assert.throws(() => behavior._activateWorkspaceWithFocus(workspace, new f.Window()), /Test activation failure/);
+    assert.equal(f.Main.wm._shouldAnimate, prototype._shouldAnimate);
+    assert.equal(Object.hasOwn(f.Main.wm, '_shouldAnimate'), false);
+    assert.equal(f.Main.wm._shouldAnimate(), true);
+    behavior.disable();
+});
+
+test('animation guard preserves a reentrant extension override and stops suppressing animation', async () => {
+    const f = await behaviorsFixture(0, false);
+    f.animationSettings.enable_animations = false;
+    const behavior = new f.MaximizeWorkspaceBehavior();
+    behavior.enable();
+    let replacement;
+    const workspace = {activate_with_focus() {
+        const prior = f.Main.wm._shouldAnimate;
+        replacement = function (...args) { return prior.apply(this, args); };
+        f.Main.wm._shouldAnimate = replacement;
+        assert.equal(replacement(), false);
+    }};
+    behavior._activateWorkspaceWithFocus(workspace, new f.Window());
+    assert.equal(f.Main.wm._shouldAnimate, replacement);
+    assert.equal(replacement(), true);
     behavior.disable();
 });
 
@@ -727,7 +1029,7 @@ test('four preferences toggle independently and release all resources', async ()
     const controller = new f.WorkspaceBehaviors(f.settings);
     controller.enable();
     assert.equal(controller._components.length, 4);
-    assert.equal(f.windowManager.signals.size, 6);
+    assert.equal(f.windowManager.signals.size, 4);
     f.settings.set_boolean('maximize-windows-to-workspace', false);
     assert.equal(f.windowManager.signals.size, 0);
     f.switchTo(1);
@@ -739,7 +1041,7 @@ test('four preferences toggle independently and release all resources', async ()
     f.flush();
     assert.equal(f.Main.overview.shown, 1);
     f.settings.set_boolean('maximize-windows-to-workspace', true);
-    assert.equal(f.windowManager.signals.size, 6);
+    assert.equal(f.windowManager.signals.size, 4);
     f.settings.set_boolean('window-attention-system-bell', true);
     assert.equal(controller._components[2].running, true);
     controller.disable();
@@ -748,7 +1050,7 @@ test('four preferences toggle independently and release all resources', async ()
         assert.equal(owner.signals.size, 0);
     assert.equal(f.timers.size, 0);
     controller.enable();
-    assert.equal(f.windowManager.signals.size, 6);
+    assert.equal(f.windowManager.signals.size, 4);
     controller.disable();
     assert.equal(f.timers.size, 0);
 });
