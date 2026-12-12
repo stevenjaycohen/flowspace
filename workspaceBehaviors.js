@@ -25,7 +25,7 @@ export class EmptyWorkspaceOverviewBehavior {
     enable() {
         global.display.connectObject('window-left-monitor', () => this._queueOverview(), this);
         global.workspace_manager.connectObject('active-workspace-changed', () => {
-            // Selecting a successor inside Overview must not queue another open.
+            // Selecting a destination inside Overview must not queue another open.
             if (!Main.overview.visible)
                 this._queueOverview();
         }, this);
@@ -55,9 +55,19 @@ export class EmptyWorkspaceOverviewBehavior {
                     const manager = global.workspace_manager;
                     const index = workspace.index();
                     if (Meta.prefs_get_dynamic_workspaces() && index < manager.get_n_workspaces() - 1) {
-                        // GNOME preserves the active empty workspace. Select its
-                        // successor in Overview so normal cleanup can remove it.
-                        manager.get_workspace_by_index(index + 1).activate(global.get_current_time());
+                        // GNOME preserves both the active workspace and an empty
+                        // one after the last occupied workspace. Return to occupied
+                        // work so cleanup does not leave two empty workspaces.
+                        const occupied = [];
+                        for (let i = 0; i < manager.get_n_workspaces(); i++) {
+                            const candidate = manager.get_workspace_by_index(i);
+                            if (candidate.list_windows().some(win => !win.is_on_all_workspaces()))
+                                occupied.push(candidate);
+                        }
+                        const destination = occupied.find(candidate => candidate.index() > index) ||
+                            occupied[occupied.length - 1] || manager.get_workspace_by_index(0);
+                        if (destination !== workspace)
+                            destination.activate(global.get_current_time());
                     }
                 }
             }

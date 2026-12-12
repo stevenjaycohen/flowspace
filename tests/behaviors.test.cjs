@@ -319,6 +319,57 @@ test('closing the last window selects the next workspace in Overview for GNOME c
     assert.equal(f.timers.size, 0);
 });
 
+for (const inOverview of [false, true]) {
+    test(`closing the last occupied workspace returns to occupied work (Overview: ${inOverview})`, async () => {
+        const f = await behaviorsFixture(1);
+        const closing = new f.Window('Closing');
+        const survivor = new f.Window('Survivor');
+        survivor.workspace = f.workspaces[0];
+        const behavior = new f.EmptyWorkspaceOverviewBehavior();
+        behavior.enable();
+        if (inOverview) {
+            f.Main.overview.show();
+            f.stage.is_grabbed = true;
+        }
+        f.actors.splice(f.actors.findIndex(actor => actor.get_meta_window() === closing), 1);
+        f.display.emit('window-left-monitor');
+        f.flush();
+        assert.equal(f.manager.active, survivor.workspace, 'return left instead of selecting the trailing empty workspace');
+        assert.equal(f.Main.overview.shown, 1);
+        assert.equal(f.manager.reorders, 0);
+        f.flush();
+        assert.equal(f.manager.active, survivor.workspace);
+        behavior.disable();
+    });
+}
+
+test('empty workspace cleanup skips empty successors', async () => {
+    const f = await behaviorsFixture(0);
+    const survivor = new f.Window('Survivor');
+    survivor.workspace = f.workspaces[2];
+    const behavior = new f.EmptyWorkspaceOverviewBehavior();
+    behavior.enable();
+    f.Main.overview.show();
+    f.stage.is_grabbed = true;
+    f.display.emit('window-left-monitor');
+    f.flush();
+    assert.equal(f.manager.active, survivor.workspace);
+    assert.equal(f.Main.overview.shown, 1);
+    behavior.disable();
+});
+
+test('closing the only remaining window selects the first workspace for GNOME cleanup', async () => {
+    const f = await behaviorsFixture(1);
+    const behavior = new f.EmptyWorkspaceOverviewBehavior();
+    behavior.enable();
+    f.Main.overview.show();
+    f.display.emit('window-left-monitor');
+    f.flush();
+    assert.equal(f.manager.active, f.workspaces[0]);
+    assert.equal(f.Main.overview.shown, 1);
+    behavior.disable();
+});
+
 for (const timing of ['before window removal', 'before deferred check', 'during stage grab']) {
     test(`empty workspace cleanup when Overview opens ${timing}`, async () => {
         const f = await behaviorsFixture(0);
