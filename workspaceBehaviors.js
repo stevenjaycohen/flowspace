@@ -24,12 +24,15 @@ export class EmptyWorkspaceOverviewBehavior {
 
     enable() {
         global.display.connectObject('window-left-monitor', () => this._queueOverview(), this);
-        global.workspace_manager.connectObject('active-workspace-changed', () => this._queueOverview(), this);
+        global.workspace_manager.connectObject('active-workspace-changed', () => {
+            // Selecting a successor inside Overview must not queue another open.
+            if (!Main.overview.visible)
+                this._queueOverview();
+        }, this);
+        Main.overview.connectObject('shown', () => this._queueOverview(), this);
     }
 
     _queueOverview() {
-        if (Main.overview.visible)
-            return;
         global.stage.disconnectObject(this);
         if (this._pendingId)
             GLib.source_remove(this._pendingId);
@@ -37,16 +40,18 @@ export class EmptyWorkspaceOverviewBehavior {
         this._pendingId = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
             this._pendingId = 0;
             const workspace = global.workspace_manager.get_active_workspace();
-            if (workspace && workspace.list_windows().length === 0 && !Main.overview.visible) {
+            if (workspace && workspace.list_windows().length === 0) {
                 // A workspace animation owns a stage grab. Opening Overview before
                 // it finishes can let Overview's adjustment select the old workspace.
-                if (global.stage.is_grabbed) {
+                // Overview owns a grab too; it must not block workspace cleanup.
+                if (global.stage.is_grabbed && !Main.overview.visible) {
                     global.stage.connectObject('notify::is-grabbed', () => {
                         if (!global.stage.is_grabbed)
                             this._queueOverview();
                     }, this);
                 } else {
-                    Main.overview.show();
+                    if (!Main.overview.visible)
+                        Main.overview.show();
                     const manager = global.workspace_manager;
                     const index = workspace.index();
                     if (Meta.prefs_get_dynamic_workspaces() && index < manager.get_n_workspaces() - 1) {
@@ -61,6 +66,7 @@ export class EmptyWorkspaceOverviewBehavior {
     }
 
     disable() {
+        Main.overview.disconnectObject(this);
         global.stage.disconnectObject(this);
         global.display.disconnectObject(this);
         global.workspace_manager.disconnectObject(this);

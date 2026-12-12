@@ -319,6 +319,42 @@ test('closing the last window selects the next workspace in Overview for GNOME c
     assert.equal(f.timers.size, 0);
 });
 
+for (const timing of ['before window removal', 'before deferred check', 'during stage grab']) {
+    test(`empty workspace cleanup when Overview opens ${timing}`, async () => {
+        const f = await behaviorsFixture(0);
+        const survivor = new f.Window('Survivor');
+        survivor.workspace = f.workspaces[1];
+        const behavior = new f.EmptyWorkspaceOverviewBehavior();
+        behavior.enable();
+        if (timing === 'before window removal') {
+            f.Main.overview.show();
+            f.stage.is_grabbed = true;
+        }
+        f.display.emit('window-left-monitor');
+        if (timing === 'during stage grab') {
+            f.stage.is_grabbed = true;
+            f.flush();
+            assert.equal(f.stage.signals.size, 1);
+        }
+        if (timing !== 'before window removal') {
+            f.Main.overview.show();
+            f.stage.is_grabbed = true;
+            if (timing === 'during stage grab')
+                f.Main.overview.emit('shown');
+        }
+        f.flush();
+        assert.equal(f.manager.active, f.workspaces[1], 'release the empty first workspace');
+        assert.equal(f.Main.overview.shown, 1, 'keep the existing Overview open');
+        assert.equal(f.stage.signals.size, 0, 'do not wait for Overview to release its grab');
+        f.Main.overview.hide();
+        f.flush();
+        assert.equal(f.Main.overview.shown, 1, 'do not reopen Overview after dismissal');
+        behavior.disable();
+        assert.equal(f.Main.overview.signals.size, 0);
+        assert.equal(f.timers.size, 0);
+    });
+}
+
 for (const [dynamic, index] of [[false, 1], [true, 2]]) {
     test(`empty workspace Overview preserves selection (dynamic: ${dynamic}, index: ${index})`, async () => {
         const f = await behaviorsFixture(index);
